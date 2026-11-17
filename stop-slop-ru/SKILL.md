@@ -1,6 +1,6 @@
 ---
 name: stop-slop-ru
-description: "Reviews finished Russian text for AI traces and weak style: bureaucratese, clichés, generation artifacts, English calques, machine typography; scores finding density with a script, reports each finding's weight and meaning risk, and edits on a separate command keeping the author's voice. Use whenever asked to check, rate, edit, proofread, «вычитать», «причесать», «сделать живее», «чтобы не звучало как робот» a finished Russian text of any genre (post, letter, abstract, contract, docs), or whether a neural net wrote it. Not for other languages or writing from scratch: that is write-ru."
+description: "Reviews finished Russian text for AI traces and weak style: bureaucratese, clichés, generation artifacts, English calques, machine typography; scores finding density with a script, reports each finding's weight and meaning risk, and edits on a separate command keeping the author's voice. Use whenever asked to check, rate, edit, proofread, «вычитать», «разобрать», «причесать», «сделать живее», «чтобы не звучало как робот» a finished Russian text of any genre (post, letter, abstract, contract, docs), or whether a neural net wrote it. Not for other languages or writing from scratch: that is write-ru."
 metadata:
   trigger: Проверка, оценка или редактура готового русскоязычного текста
   author: "Русская адаптация Stop Slop, автор оригинала Hardik Pandya (https://hvpandya.com)"
