@@ -5,13 +5,14 @@
 Он находит фразы из каталога, считает плотность на тысячу знаков,
 смотрит распределение по абзацам и контрпризнаки. Он не видит
 нанизывание падежей, спрятанного деятеля, ложную субъектность и ритм
-смысла: это остаётся модели. Код, ссылки и цитаты Markdown в подсчёт
-не входят: это не текст автора.
+смысла: это остаётся модели. Код, ссылки, цитаты Markdown и пути по
+интерфейсу в подсчёт не входят: это не текст автора.
 
 Использование:
     python check.py текст.md
     python check.py текст.md --domain legal
     python check.py текст.md --json
+    python check.py правка.md --diff исходник.md
     cat текст.md | python check.py -
 
 Каталог берётся из ../references/markers.md (ревьюер) или
@@ -47,6 +48,14 @@ COMMA_LIST_SECTIONS = {
     "Мёртвые метафоры",
 }
 
+# Секции, где пункты в кавычках это примеры конструкции, а не фразы для поиска:
+# дословно они в чужом тексте не встретятся. Эти секции досчитывает модель.
+EXAMPLE_SECTIONS = {
+    "Нанизывание родительных падежей",
+    "Нагромождение причастий и деепричастий",
+    "Драматическая рубка",
+}
+
 # Вес секций для каталога без заголовков веса (stop-words.md писателя).
 WRITER_SECTION_WEIGHTS = {
     "Артефакты диалога": "Высокий",
@@ -74,7 +83,8 @@ DOMAIN_DISABLE = {
     "legal": {"Пассив и безличные обороты", "Ритм", "Правило трёх", "Композиция", "Заголовки С Больших Букв"},
 }
 
-PARTICLE_RE = re.compile(r"(?<![а-яё])(же|ведь|вот|ну|уж|разве|ж)(?![а-яё])|(?<![а-яё])[а-яё]+-то(?![а-яё])", re.I)
+# «ж/д» это сокращение, а не частица.
+PARTICLE_RE = re.compile(r"(?<![а-яё])(же|ведь|вот|ну|уж|разве|ж)(?![а-яё/])|(?<![а-яё])[а-яё]+-то(?![а-яё])", re.I)
 # «Кто-то», «где-то», «какой-то»: неопределённые местоимения, а не частица.
 INDEFINITE_TO = {
     "кто", "кого", "кому", "кем", "ком", "что", "чего", "чему", "чем", "чём",
@@ -83,12 +93,19 @@ INDEFINITE_TO = {
 INDEFINITE_TO_PREFIXES = ("как", "чь")
 
 # Служебная разметка чат-ботов, утёкшая в текст. Ищется по исходному тексту,
-# до вырезания ссылок: иначе utm_source пропадёт вместе с адресом.
+# до вырезания ссылок: иначе utm_source пропадёт вместе с адресом. Список сверен
+# 2026-11-28 с реестрами Википедии (ВП:ПРГЕН и Signs of AI writing/Markup): формы
+# ChatGPT, Gemini ([span_1](start_span)), Grok, Perplexity ([web:1]) и блок
+# :::writing{variant="document" …}.
 LEAK_RE = re.compile(
-    r"utm_source=(?:chatgpt\.com|openai|copilot|perplexity|claude\.ai)"
-    r"|oaicite|contentReference\s*\[|grok_card|\bciteturn\d"
-    r"|\bturn\d+(?:search|news|view|file|fetch)\d+"
+    r"utm_source=(?:chatgpt\.com|openai|copilot|perplexity|claude\.ai)|referrer=grok\.com"
+    r"|oaicite|oai_citation|contentReference\s*\[|attributableIndex"
+    r"|grok[-_]card|grok_render_citation_card_json|\bciteturn\d"
+    r"|(?<![a-zа-яё])i?turn\d+(?:search|news|view|file|fetch|image)\d+"
     r"|\[cite(?:_start)?(?::\s*[\d, ]+)?\]"
+    r"|\[span_\d+\]\((?:start|end)_span\)"
+    r"|\[(?:attached_file|web):\d+\]|ppl-ai-file-upload"
+    r"|:::\s*\w+\{\w+=[\"“”«]?(?:document|standard|chat_message)\b"
     r"|【\d+(?::\d+)?†[^】]*】",
     re.I,
 )
@@ -100,18 +117,33 @@ WRAPPER_OPEN_RE = re.compile(
     r"раздел|описание|версия|версию|страниц[аы])\b[^\n]{0,150}[.:]\s*$",
     re.I,
 )
+# Предложение доработать сам текст. «Если нужно, могу прислать текст договора»
+# и «Хотите, я пришлю английскую версию?» в письме это не обёртка, поэтому фраза
+# с глаголом пересылки перед предметом не засчитывается.
+_NO_SEND = (
+    r"(?:(?!\b(?:прислать|выслать|отправить|направить|переслать|передать|скинуть|приложить|"
+    r"пришлю|вышлю|отправлю|направлю|перешлю|передам|скину|приложу)\b)[^.?\n]){0,60}?"
+)
 WRAPPER_OFFER_RE = re.compile(
-    r"(?:Если\s+(?:нужно|надо|хотите|захотите|понадобится)|При\s+необходимости)[^.\n]{0,40}?\bмогу\b"
-    r"[^.\n]{0,60}?\b(?:верси|вариант|текст|тон|объ[её]м|заголов|покороче|подлиннее|английск|сократить|переписать|адаптировать)",
+    r"(?:Если\s+(?:нужно|надо|хотите|захотите|понадобится)|При\s+необходимости)[^.\n]{0,40}?\bмогу\b" + _NO_SEND
+    + r"\b(?:верси|вариант|текст|тон|объ[её]м|заголов|покороче|подлиннее|английск|сократить|переписать|адаптировать)"
+    r"|\bХотите(?:\s+ли\s+вы)?,?\s+(?:чтобы\s+)?я\b" + _NO_SEND
+    + r"\b(?:верси|вариант|покороче|подлиннее|сокращу|сократил|перепишу|переписал|адаптирую|адаптировал|преобразую|преобразовал)",
     re.I,
 )
+# Граница слова после глагола: «пока не додумался» это не признание в домысле.
 WRAPPER_DISCLOSURE_RE = re.compile(
-    r"\b(?:я\s+)?(?:домыслил|додумал|добавил[а]?\s+от\s+себя)|\bзамечани[йя]\s+по\s+тексту\b", re.I
+    r"\b(?:я\s+)?(?:домыслил[аи]?|додумал[аи]?|добавил[аи]?\s+от\s+себя)\b|\bзамечани[йя]\s+по\s+тексту\b",
+    re.I,
 )
-# Незаполненная заглушка: «[телефон, e-mail]», «[№ ___ от ___]». Пометка [уточнить]
-# у write-ru своя и сюда не входит; ссылки Markdown [текст](...) тоже.
+# Незаполненная заглушка: «[телефон, e-mail]», «[№ ___ от ___]», «[Укажите раздел…]»,
+# «[Your Name]», «INSERT_SOURCE_URL», «2026-XX-XX». Пометка [уточнить] у write-ru своя
+# и сюда не входит; ссылки Markdown [текст](...) и [текст][1] тоже.
 PLACEHOLDER_RE = re.compile(
-    r"\[(?!уточнить)[^\]\n]{0,40}(?:телефон|e-?mail|почт|адрес|контакт|ФИО|имя|название|дата|ссылк|сумм|№|_{3,})[^\]\n]{0,40}\](?!\()",
+    r"\[(?!уточнить)[^\]\n]{0,40}(?:телефон|e-?mail|почт|адрес|контакт|ФИО|имя|название|дата|ссылк|сумм|№|_{3,})[^\]\n]{0,40}\](?![(\[])"
+    r"|\[(?:Опишите|Укажите|Вставьте|Добавьте|Впишите)\b[^\]\n]{0,200}\](?![(\[])"
+    r"|(?-i:\[(?:Your|Insert|Company|Client|Recipient)\s[A-Za-z' ]{1,40}\])(?![(\[])"
+    r"|(?-i:\b(?:INSERT|PASTE)_[A-Z0-9_]{3,}\b)|\b20\d\d-XX-XX\b",
     re.I,
 )
 # Низкий вес, привычки моделей 2026 года: в живых текстах корпуса не встретились,
@@ -129,7 +161,16 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s)\]>»]+", re.I)
 BLOCKQUOTE_RE = re.compile(r"^[ \t]*>.*$", re.M)
 NUMBER_RE = re.compile(r"\d+([.,]\d+)?")
-EMOJI_BULLET_RE = re.compile(r"^\s*[\U0001F300-\U0001FAFF☀-➿✅✔▪-◾]")
+# Только пиктограммы. Кружки, стрелки и галочки (●, ►, ➢, ✓, ▪) это обычные маркеры
+# списков Word и PDF; они считаются эмодзи, лишь когда за ними стоит селектор U+FE0F.
+# Второй класс это знаки, которые и без селектора рисуются как эмодзи (⏳ ☕ ⛔ ✅ ➕ ⭐).
+EMOJI_BULLET_RE = re.compile(
+    r"^\s*(?:[\U0001F1E6-\U0001FAFF]"
+    r"|[⌚⌛⏩-⏬⏰⏳◽◾☔☕♈-♓♿⚓⚡⚪⚫"
+    r"⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎"
+    r"❓-❕❗➕-➗➰➿⬛⬜⭐⭕]"
+    r"|[←-⯿]️|[0-9#*]️?⃣)"
+)
 BOLD_HEADING_ITEM_RE = re.compile(r"^\s*(?:[-*•]\s*)?\*\*[^*\n]{2,60}[:.]\*\*")
 CAPS_AFTER_COLON_RE = re.compile(r":\s+[А-ЯЁ][а-яё]+")
 HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+)$")
@@ -139,7 +180,7 @@ CONTRAST_PATTERNS = [
     (r"(?<![а-яё])не только\b", "не только X, но и Y"),
     (r"(?<![а-яё])не столько\b", "не столько X, сколько Y"),
     (r"(?<![а-яё])не потому,? что\b", "не потому что X, а потому что Y"),
-    (r"(?<![а-яё])(дело|проблема|вопрос|суть) не в\b", "дело не в X, дело в Y"),
+    (r"(?<![а-яё])(?:дело|проблема|вопрос|суть) не в\b", "дело не в X, дело в Y"),
     (r"(?<![а-яё])это не [^.!?\n]{2,60}[.!?] это\b", "это не X. это Y"),
     (r"(?<![а-яё])перестаёт быть\b", "перестаёт быть X и становится Y"),
 ]
@@ -169,8 +210,12 @@ def find_leaks(text):
     return [m.group(0) for m in LEAK_RE.finditer(strip_code(text))]
 
 
-NOUN_IYA = r"(ие|ия|ию|ием|ии|ий|иям|иями|иях)"
-ADJ = r"(ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ой|ей|ому|ему|ым|им|ую|юю|ыми|ими|ых|их|ом|ем|о|е)"
+NOUN_IYA = r"(ие|ия|ию|ием|ией|ии|ий|иям|иями|иях)"
+ADJ_FULL = r"ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ой|ей|ому|ему|ым|им|ую|юю|ыми|ими|ых|их|ом|ем"
+ADJ = "(" + ADJ_FULL + r"|о|е)"
+# Слова, у которых усечённая основа ловит чужое: «в части» ловило «в частном»,
+# «важно отметить» ловило бы «важные отметки».
+EXACT_WORDS = {"части", "отметить"}
 
 
 def word_regex(w, single=False):
@@ -179,10 +224,23 @@ def word_regex(w, single=False):
     Для однословных фраз основа длиннее: у «знакомо» без контекста
     короткая основа ловила «знаков»."""
     n = len(w)
+    if w in EXACT_WORDS:
+        return re.escape(w)
     if w == "данный":
-        return r"данн(ый|ая|ое|ого|ой|ому|ым|ую|ыми|ом)"
+        # Без «данным» и «данными»: это почти всегда «сведения» («по данным Росстата»,
+        # «с данными клиентов»).
+        return r"данн(ый|ая|ое|ого|ой|ому|ую|ом)"
+    # Возвратный глагол остаётся возвратным: «считается, что» не должно ловить
+    # «считает, что», а «является» должно ловить «являются» и «являлось».
+    if w.endswith(("ется", "ётся")) and n >= 7:
+        return re.escape(w[:-4]) + r"(?:[её]тся|[ую]тся|лся|лась|лось|лись)"
+    if w.endswith("ится") and n >= 7:
+        return re.escape(w[:-4]) + r"(?:ится|[ая]тся|ился|илась|илось|ились)"
     if w.endswith(("ние", "ция", "сия", "тие", "ствие")) and n >= 6:
         return re.escape(w[:-2]) + NOUN_IYA
+    if w.endswith("ший") and n >= 6:
+        # Без краткой формы: «лучший» ловило сравнительную степень «лучше».
+        return re.escape(w[:-2]) + "(" + ADJ_FULL + ")"
     if w.endswith(("ый", "ий", "ой")) and n >= 6:
         return re.escape(w[:-2]) + ADJ
     # Наречие не склоняется: «конечно» не должно ловить «конечном», «крайне» «крайней».
@@ -257,11 +315,11 @@ def parse_catalog(path):
             if writer_mode:
                 weight = WRITER_SECTION_WEIGHTS.get(section, "Средний")
             continue
-        if not section:
+        if not section or section in EXAMPLE_SECTIONS:
             continue
         if s.startswith("|"):
             cells = [c.strip() for c in s.strip("|").split("|")]
-            if len(cells) < 2 or set(cells[0]) <= {"-", " "}:
+            if len(cells) < 2 or set(cells[0]) <= {"-", " ", ":"}:
                 continue
             if cells[0] in ("Находка", "Не пиши", "Признак", "Что", "Значение", "Вес"):
                 continue
@@ -304,8 +362,13 @@ def find_lexical(text, catalog, disabled):
         if start < 0:
             start = offset
         offset = start + len(para)
+        npara = norm(para)
         for rx, phrase, section, weight, repl in compiled:
-            for m in rx.finditer(norm(para)):
+            for m in rx.finditer(npara):
+                # «не просто X, а Y» уже считается бинарным контрастом, второй раз
+                # как усилитель «просто» не идёт.
+                if norm(phrase) == "просто" and re.search(r"(?<![а-яё])не\s+$", npara[: m.start()]):
+                    continue
                 hits.append({
                     "quote": para[m.start(): m.end()],
                     "phrase": phrase,
@@ -331,9 +394,13 @@ def is_title_case(line):
     """Три и больше слов, и каждое с прописной: «Как Мы Работаем». Предлоги тоже считаются.
 
     Аббревиатуры (API, РФ) и капслок не в счёт: «ЦЕНТРАЛЬНАЯ АВТОШКОЛА» это не калька
-    с английского. Заголовок делится по точке: в «Шаг 1. Получите ключ» два предложения."""
+    с английского. Заголовок делится по точке: в «Шаг 1. Получите ключ» два предложения.
+    Считаются только русские слова: в «Настройка Docker Compose» и «Getting Started Guide»
+    прописные стоят по правилам английского. Заголовок с отчеством это ФИО."""
     for part in re.split(r"[.!?:]\s+", line):
-        words = [w for w in re.findall(r"[А-ЯЁа-яёA-Za-z-]+", part) if len(w) >= 2 and not w.isupper()]
+        words = [w for w in re.findall(r"[А-ЯЁа-яё-]+", part) if len(w) >= 2 and not w.isupper()]
+        if any(re.search(r"(?:ович|евич|ьич|[мкт]ич|овн|евн|ичн)(?:а|у|ем|ом|е|ой|ы)?$", w) for w in words):
+            continue
         if len(words) >= 3 and all(w[0].isupper() for w in words):
             return True
     return False
@@ -397,13 +464,13 @@ def find_structural(text, paras, disabled):
         if re.match(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$", ln) and WRAPPER_OPEN_RE.match(nonempty[i - 1]) and nonempty[i - 1].strip() not in opener:
             opener.append(nonempty[i - 1].strip())
     if opener:
-        out.append(("Высокий", "Обёртка ответа", "Вступление ассистента перед текстом", [o[:60] for o in opener], len(opener)))
+        out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: вступление ассистента перед текстом", [o[:60] for o in opener], len(opener)))
     offers = [m.group(0) for m in WRAPPER_OFFER_RE.finditer(text)]
     if offers:
-        out.append(("Высокий", "Обёртка ответа", "Предложение доработать текст", [o[:60] for o in offers[:3]], len(offers)))
+        out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: предложение доработать текст", [o[:60] for o in offers[:3]], len(offers)))
     disclosed = [m.group(0) for m in WRAPPER_DISCLOSURE_RE.finditer(text)]
     if disclosed:
-        out.append(("Высокий", "Обёртка ответа", "Признание в домысле или замечания к тексту", disclosed[:3], len(disclosed)))
+        out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: признание в домысле или замечания к тексту", disclosed[:3], len(disclosed)))
     holders = PLACEHOLDER_RE.findall(text)
     if holders:
         out.append(("Средний", "Заглушки", "Незаполненные заглушки", holders[:3], len(holders)))
@@ -416,20 +483,20 @@ def find_structural(text, paras, disabled):
     if advice:
         out.append(("Низкий", "Привычки моделей 2026", "Совет-шаблон «Если вы…, начните с…»", advice[:3], len(advice)))
     if title_case and "Заголовки С Больших Букв" not in disabled:
-        out.append(("Высокий", "Типографика", "Заголовки С Больших Букв", title_case[:3], len(title_case)))
+        out.append(("Высокий", "Типографика и вёрстка", "Заголовки С Больших Букв", title_case[:3], len(title_case)))
     if intro_outro and "Композиция" not in disabled:
         out.append(("Высокий", "Композиция", "Разделы «Введение»/«Заключение»", intro_outro, len(intro_outro)))
     emoji = [ln.strip()[:40] for ln in lines if EMOJI_BULLET_RE.match(ln)]
     if emoji:
-        out.append(("Высокий", "Типографика", "Эмодзи как маркеры списка", emoji[:3], len(emoji)))
+        out.append(("Высокий", "Типографика и вёрстка", "Эмодзи как маркеры списка", emoji[:3], len(emoji)))
     # Средний вес: так же устроены обычная документация и README.
     bold_items = [ln.strip()[:50] for ln in lines if BOLD_HEADING_ITEM_RE.match(ln)]
     if len(bold_items) >= 3:
-        out.append(("Средний", "Типографика", "Пункты «**Заголовок:** пояснение» подряд", bold_items[:3], len(bold_items)))
+        out.append(("Средний", "Типографика и вёрстка", "Пункты «**Заголовок:** пояснение» подряд", bold_items[:3], len(bold_items)))
     caps = CAPS_AFTER_COLON_RE.findall(text)
     if len(caps) >= 2:
         # Низкий вес: на корпусе 2026-09-30 у живых авторов 3 из 35, у машин 2 из 59.
-        out.append(("Низкий", "Типографика", "Прописная после двоеточия (проверь, не имена ли это)", caps[:3], len(caps)))
+        out.append(("Низкий", "Типографика и вёрстка", "Прописная после двоеточия (проверь, не имена ли это)", caps[:3], len(caps)))
     for rx, label in CONTRAST_PATTERNS:
         found = re.findall(r"[^.!?\n]{0,30}" + rx + r"[^.!?\n]{0,30}", norm(text), re.I)
         if found:
@@ -512,7 +579,9 @@ def analyze(raw, catalog, domain):
     for w, _, _, _, n in structural:
         by_weight[w] += 1
     counted = by_weight["Высокий"] + by_weight["Средний"]
-    density = counted / chars * 1000 if chars else 0
+    # Округляем до сравнения с порогами: иначе 3,04 печатается как «3.0»
+    # рядом с причиной «плотность выше 3».
+    density = round(counted / chars * 1000, 1) if chars else 0
     per_para = [0] * len(paras)
     for h in hits:
         if h["weight"] != "Низкий":
@@ -534,7 +603,7 @@ def analyze(raw, catalog, domain):
         "domain": domain,
         "by_weight": by_weight,
         "by_type": dict(sorted(by_type.items(), key=lambda kv: -kv[1])),
-        "density": round(density, 1),
+        "density": density,
         "per_paragraph": per_para,
         "paragraphs_without_hits": empty,
         "even": even,
@@ -554,10 +623,10 @@ def render(r):
     lines = []
     lines.append(f"Знаков: {r['chars']}   Абзацев: {r['paragraphs']}   Профиль: {r['domain']}")
     if r["excluded_chars"]:
-        lines.append(f"Исключено из подсчёта: {r['excluded_chars']} знаков (код, ссылки, цитаты, пути интерфейса)")
+        lines.append(f"Исключено из подсчёта: {r['excluded_chars']} знаков (код, ссылки, цитаты, пути интерфейса). Номера абзацев считаются по тексту без исключённого.")
     bw = r["by_weight"]
     lines.append(f"Находки: высокий {bw['Высокий']}, средний {bw['Средний']}, низкий {bw['Низкий']}")
-    lines.append(f"Лексическая плотность: {r['density']} на 1000 знаков (высокий + средний, без синтаксических находок)")
+    lines.append(f"Плотность по скрипту: {r['density']} на 1000 знаков (высокий + средний вес, фразы каталога и структура; без того, что досчитывает модель)")
     dist = " ".join(str(n) for n in r["per_paragraph"])
     kind = "ровное" if r["even"] else "неровное"
     extra = f", чистые абзацы: {r['paragraphs_without_hits']}" if r["paragraphs_without_hits"] else ""
@@ -597,7 +666,7 @@ FACT_RES = (
     ("числа и даты", re.compile(r"\d+(?:[.,:/]\d+)*\s*%?")),
     ("ссылки", URL_RE),
     ("названия в кавычках", re.compile(r"«[^«»\n]{1,60}»")),
-    ("слова с прописной внутри фразы", re.compile(r"(?<=[а-яё,;:)]\s)[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z-]{2,}")),
+    ("слова с прописной внутри фразы", re.compile(r"(?<=[а-яёa-z0-9,;:)»\"]\s)[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z-]{2,}")),
 )
 
 
@@ -615,15 +684,43 @@ def fact_diff(original, edited):
 
 
 def render_diff(diff):
+    blind = "Имя в начале фразы скрипт от обычного слова не отличает: такие имена сверь глазами."
     if not diff:
-        return "Сверка с исходником: числа, даты, ссылки, названия и имена на месте."
+        return "Сверка с исходником: числа, даты, ссылки, названия и имена внутри фраз на месте. " + blind
     lines = ["Сверка с исходником: проверь каждое расхождение, правка не должна терять и добавлять факты."]
     for label, lost, added in diff:
         if lost:
             lines.append(f"  {label}, пропало: " + ", ".join(lost[:10]))
         if added:
             lines.append(f"  {label}, появилось: " + ", ".join(added[:10]))
+    lines.append(blind)
     return "\n".join(lines)
+
+
+def decode(data, name):
+    """Разбирает байты как UTF-8, UTF-16 или cp1251: так пишут файлы PowerShell и Блокнот."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+    elif data.count(b"\x04") + data.count(b"\x00") > len(data) // 3:
+        # UTF-16 без BOM: у кириллицы каждый второй байт 0x04, у латиницы и пробелов 0x00.
+        odd = sum(1 for b in data[1::2] if b in (0, 4))
+        even = sum(1 for b in data[0::2] if b in (0, 4))
+        text = data.decode("utf-16-le" if odd >= even else "utf-16-be", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            print(f"{name}: не UTF-8, читаю как cp1251. Если в цитатах кракозябры, сохраните текст в UTF-8.", file=sys.stderr)
+            text = data.decode("cp1251", errors="replace")
+    return text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_text(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        sys.exit(f"Не удалось прочитать файл {path}: {e.strerror or e}")
+    return decode(data, f"Файл {path}")
 
 
 def main():
@@ -651,16 +748,16 @@ def main():
             sys.exit("Каталог не найден. Укажите --catalog.")
 
     if args.file == "-":
-        text = sys.stdin.read()
+        text = decode(sys.stdin.buffer.read(), "stdin")
     else:
-        text = Path(args.file).read_text(encoding="utf-8-sig")
+        text = read_text(args.file)
 
     catalog = parse_catalog(catalog_path)
     result = analyze(text, catalog, args.domain)
     result["catalog"] = str(catalog_path)
     result["catalog_phrases"] = len(catalog)
     if args.diff:
-        diff = fact_diff(Path(args.diff).read_text(encoding="utf-8-sig"), text)
+        diff = fact_diff(read_text(args.diff), text)
         result["fact_diff"] = [{"type": t, "lost": l, "added": a} for t, l, a in diff]
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
