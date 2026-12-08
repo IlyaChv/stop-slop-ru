@@ -174,6 +174,17 @@ EMOJI_BULLET_RE = re.compile(
 BOLD_HEADING_ITEM_RE = re.compile(r"^\s*(?:[-*•]\s*)?\*\*[^*\n]{2,60}[:.]\*\*")
 CAPS_AFTER_COLON_RE = re.compile(r":\s+[А-ЯЁ][а-яё]+")
 HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+)$")
+# Неверный знак на месте тире и прочерка. Уместность самого тире скрипт не судит,
+# это проверка чтением по каталогу. Дефис вместо тире чаще печатает человек
+# (на клавиатуре нет тире), поэтому вес низкий: это ошибка набора, не след генерации.
+# Маркер списка «- пункт» в начале строки, стрелки «->», таблицы и флаги «-v» не ловятся.
+SPACED_HYPHEN_RE = re.compile(r"(?<=[^\s|\-<])[ \t]+-{1,2}[ \t]+(?=[^\s|\->])")
+UNSPACED_DASH_RE = re.compile(r"(?<=[А-Яа-яЁё])—(?=[А-Яа-яЁё])")
+# «2020-2025», «5-7 дней». Цепочки вроде телефона 8-800-555-35-35 и ISO-даты не ловятся.
+HYPHEN_RANGE_RE = re.compile(r"(?<![\d\-–—./:,])\d{1,4}-\d{1,4}(?![\d\-–—./:,]|-?[А-Яа-яЁёA-Za-z])")
+# «ГОСТ 2105-95», «№ 12-34», «ст. 15-1»: номер, а не диапазон.
+ID_BEFORE_RE = re.compile(r"(?:ГОСТ(?:\s*Р)?|ОСТ|ТУ|СП|СНиП|СанПиН|№|арт\.?|ст\.|п\.|ч\.)\s*$", re.I)
+TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:\-|]+\|?\s*$")
 
 CONTRAST_PATTERNS = [
     (r"(?<![а-яё])не просто (?![а-яё]*так)", "не просто X, а Y"),
@@ -435,6 +446,40 @@ def sentence_stats(text):
     }
 
 
+def find_dashes(text):
+    """Неверный знак на месте тире и прочерка. Вес низкий: в плотность не входит."""
+    def around(m):
+        s = text[max(0, m.start() - 15): m.end() + 15]
+        return " ".join(s.split())
+
+    out = []
+    prose = [ln for ln in text.splitlines() if not ln.lstrip().startswith("|")]
+    body = "\n".join(prose)
+    for rx, label in (
+        (SPACED_HYPHEN_RE, "Дефис вместо тире между словами: « - »"),
+        (UNSPACED_DASH_RE, "Тире без пробелов между словами"),
+        (HYPHEN_RANGE_RE, "Дефис в диапазоне чисел вместо тире: «5-7»"),
+    ):
+        found = [
+            around(m) for m in rx.finditer(body)
+            if rx is not HYPHEN_RANGE_RE or not ID_BEFORE_RE.search(body[max(0, m.start() - 12): m.start()])
+        ]
+        if found:
+            out.append(("Низкий", "Типографика и вёрстка", label, found[:3], len(found)))
+    cells = [
+        ln.strip()[:50] for ln in text.splitlines()
+        if ln.lstrip().startswith("|") and not TABLE_SEP_RE.match(ln)
+        and any(c.strip() in ("-", "--") for c in ln.strip().strip("|").split("|"))
+    ]
+    if cells:
+        out.append(("Низкий", "Типографика и вёрстка", "Дефис как прочерк в таблице вместо «—»", cells[:3], len(cells)))
+    # Короткое тире с пробелами ставит автозамена Word; оно допустимо, если стоит везде.
+    em, en = body.count(" — "), body.count(" – ")
+    if em and en:
+        out.append(("Низкий", "Типографика и вёрстка", f"Разные знаки тире в одном тексте: «—» {em}, «–» {en}", [], min(em, en)))
+    return out
+
+
 def find_structural(text, paras, disabled):
     out = []
     lines = text.splitlines()
@@ -497,6 +542,7 @@ def find_structural(text, paras, disabled):
     if len(caps) >= 2:
         # Низкий вес: на корпусе 2026-09-30 у живых авторов 3 из 35, у машин 2 из 59.
         out.append(("Низкий", "Типографика и вёрстка", "Прописная после двоеточия (проверь, не имена ли это)", caps[:3], len(caps)))
+    out.extend(find_dashes(text))
     for rx, label in CONTRAST_PATTERNS:
         found = re.findall(r"[^.!?\n]{0,30}" + rx + r"[^.!?\n]{0,30}", norm(text), re.I)
         if found:
