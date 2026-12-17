@@ -13,7 +13,13 @@
     python check.py текст.md --domain legal
     python check.py текст.md --json
     python check.py правка.md --diff исходник.md
+    python check.py текст.md --drop-mid 2 --add-mid 7 --counter yes
     cat текст.md | python check.py -
+
+Флаги --drop-high, --drop-mid, --add-high, --add-mid, --even и --counter
+включают итоговый подсчёт: модель передаёт, сколько находок скрипта она
+вычеркнула и сколько добавила чтением, а скрипт считает итоговую плотность
+и вердикт по тем же порогам.
 
 Каталог берётся из ../references/markers.md (ревьюер) или
 ../references/stop-words.md (писатель), смотря какой лежит рядом.
@@ -88,6 +94,17 @@ DOMAIN_DISABLE = {
     "legal": {"Канцелярит инструкций", "Модальные оговорки", "Пассив и безличные обороты", "Ритм", "Правило трёх", "Композиция", "Заголовки С Больших Букв"},
 }
 
+# Фразы, которые профиль выключает поодиночке, не трогая раздел. «Является» в научном
+# тексте и в договоре держит регистр: в живых аннотациях AINL-Eval оно чаще, чем в машинных.
+DOMAIN_SKIP_PHRASES = {
+    "science": {"является"},
+    "legal": {"является"},
+}
+
+NO_VERDICT = "вердикт не ставится"
+# Меньше этого после вырезания кода, ссылок и цитат считать не по чему.
+MIN_CHARS = 200
+
 # Ритм живых текстов по жанру, медианы корпуса 2026-12-17 (37 живых и 59 машинных текстов).
 # Общей нормы нет: в лендинге живые фразы так же коротки, как у машины, а в письме
 # вдвое длиннее. Выборки по 5–16 текстов на жанр, у юридических два текста:
@@ -141,23 +158,47 @@ _NO_SEND = (
     r"(?:(?!\b(?:прислать|выслать|отправить|направить|переслать|передать|скинуть|приложить|"
     r"пришлю|вышлю|отправлю|направлю|перешлю|передам|скину|приложу)\b)[^.?\n]){0,60}?"
 )
+# «Могу сократить отчёт» и «могу переписать раздел про оплату» в письме это работа
+# над другим документом. Обёртка это глагол без дополнения или с самим текстом:
+# «могу сократить до 4 тысяч», «могу адаптировать текст под блог».
+_OWN_TEXT = (
+    r"(?:(?:текст|пост|письм|стать|вариант|верси|новост|аннотаци|описани)[а-яё]*"
+    r"|его|е[её]|до|под|в|на|или|и|по|вдвое|втрое|ещ[её]|сильнее|короче|покороче)(?![а-яё])"
+)
+_REWORK = r"(?:сократить|переписать|адаптировать)(?!\s+(?!" + _OWN_TEXT + r")[а-яё])"
 WRAPPER_OFFER_RE = re.compile(
     r"(?:Если\s+(?:нужно|надо|хотите|захотите|понадобится)|При\s+необходимости)[^.\n]{0,40}?\bмогу\b" + _NO_SEND
-    + r"\b(?:верси|вариант|текст|тон|объ[её]м|заголов|покороче|подлиннее|английск|сократить|переписать|адаптировать)"
+    + r"\b(?:верси|вариант|текст|тон(?:а|у|ом|е)?(?![а-яё])|тональност|объ[её]м|заголов|покороче|подлиннее|английск|" + _REWORK + r")"
     r"|\bХотите(?:\s+ли\s+вы)?,?\s+(?:чтобы\s+)?я\b" + _NO_SEND
     + r"\b(?:верси|вариант|покороче|подлиннее|сокращу|сократил|перепишу|переписал|адаптирую|адаптировал|преобразую|преобразовал)",
     re.I,
 )
 # Граница слова после глагола: «пока не додумался» это не признание в домысле.
+# От первого лица («я кое-что додумал») или без подлежащего в начале фразы и пункта
+# списка («Додумал: дату встречи»). «Схему он додумал в поезде» это рассказ о другом.
+# «Замечания по тексту» только отдельной строкой с двоеточием, в том числе заголовком
+# и жирным: «Направляю замечания по тексту договора» это обычное письмо.
+_SP = r"[^\S\n]"
 WRAPPER_DISCLOSURE_RE = re.compile(
-    r"\b(?:я\s+)?(?:домыслил[аи]?|додумал[аи]?|добавил[аи]?\s+от\s+себя)\b|\bзамечани[йя]\s+по\s+тексту\b",
-    re.I,
+    r"(?:\bя" + _SP + r"+(?:[а-яё-]+" + _SP + r"+){0,2}?"
+    r"|(?:^" + _SP + r"*(?:[-*•]" + _SP + r"+)?|(?<=[.!?…:;])" + _SP + r"+))"
+    r"(?:домыслил[аи]?|додумал[аи]?|добавил[аи]?" + _SP + r"+от" + _SP + r"+себя)\b"
+    r"|^" + _SP + r"*(?:[#>*•-]+" + _SP + r"*){0,3}(?:[А-ЯЁа-яё]+" + _SP + r"+){0,3}"
+    r"замечани[йяе]" + _SP + r"+по" + _SP + r"+тексту" + _SP + r"*:\**" + _SP + r"*$",
+    re.I | re.M,
 )
+# Предложение доработать и признание в домысле стоят после текста. На корпусе
+# 2026-12-17 все 13 таких находок лежат в последних 20% текста, а «схему он додумал
+# в поезде» и «перец я добавил от себя» в середине поста пишет человек.
+WRAPPER_TAIL = 0.7
 # Незаполненная заглушка: «[телефон, e-mail]», «[№ ___ от ___]», «[Укажите раздел…]»,
 # «[Your Name]», «INSERT_SOURCE_URL», «2026-XX-XX». Пометка [уточнить] у write-ru своя
-# и сюда не входит; ссылки Markdown [текст](...) и [текст][1] тоже.
+# и сюда не входит; ссылки Markdown [текст](...) и [текст][1] тоже. Слова ищутся
+# целиком: «[кандидата]» и «[почти]» в цитате это вставка редактора, а не «дата» и «почта».
 PLACEHOLDER_RE = re.compile(
-    r"\[(?!уточнить)[^\]\n]{0,40}(?:телефон|e-?mail|почт|адрес|контакт|ФИО|имя|название|дата|ссылк|сумм|№|_{3,})[^\]\n]{0,40}\](?![(\[])"
+    r"\[(?!уточнить)[^\]\n]{0,40}(?:(?<![а-яё])(?:телефон[а-яё]*|e-?mail|почт[аыуе](?![а-яё])|почтов[а-яё]+|"
+    r"адрес(?:а|у|ом|е)?(?![а-яё])|контакт[а-яё]*|ФИО(?![а-яё])|имя(?![а-яё])|названи[еяю](?![а-яё])|"
+    r"дат[ауы](?![а-яё])|ссылк[ауи](?![а-яё])|сумм[ауые](?![а-яё]))|№|_{3,})[^\]\n]{0,40}\](?![(\[])"
     r"|\[(?:Опишите|Укажите|Вставьте|Добавьте|Впишите)\b[^\]\n]{0,200}\](?![(\[])"
     r"|(?-i:\[(?:Your|Insert|Company|Client|Recipient)\s[A-Za-z' ]{1,40}\])(?![(\[])"
     r"|(?-i:\b(?:INSERT|PASTE)_[A-Z0-9_]{3,}\b)|\b20\d\d-XX-XX\b",
@@ -267,7 +308,10 @@ GRAMMAR_PATTERNS = [
      "Паронимы: «доставленные неудобства»"),
     (r"(?<![а-яё])(?:сыгра|игра)(?:ет|ют|л|ла|ли|ло|ть)\s+(?:[а-яё]+\s+){0,2}значение(?![а-яё])",
      "Сочетаемость: «играет роль» или «имеет значение»"),
-    (r"(?<![а-яё])цен[аы]\s+(?:на\s+[а-яё]+\s+)?(?:[а-яё]+\s+)?(?:по)?дорожа(?:ют|ет|ли|ла|ло|ть)(?![а-яё])"
+    # Сказуемое согласовано с «цены» или «цена», между ними только «на что» и наречие:
+    # «из-за цены сырья дорожает продукция» верно.
+    (r"(?<![а-яё])цены\s+(?:на\s+[а-яё]+\s+)?(?:[а-яё]+[ое]\s+)?(?:по)?дорожа(?:ют|ли)(?![а-яё])"
+     r"|(?<![а-яё])цена\s+(?:на\s+[а-яё]+\s+)?(?:[а-яё]+[ое]\s+)?(?:по)?дорожа(?:ет|ла)(?![а-яё])"
      r"|(?<![а-яё])подорожа(?:ли|ла|ют)\s+цены(?![а-яё])|(?<![а-яё])подорожани\w*\s+цен(?![а-яё])",
      "Сочетаемость: дорожают товары, а цены растут"),
     (r"(?<![а-яё])(?:имеет|имеют|имел|имела|имело|имели|иметь)\s+место\s+быть",
@@ -463,10 +507,10 @@ def split_paragraphs(text):
     return paras or [text]
 
 
-def find_lexical(text, catalog, disabled):
+def find_lexical(text, catalog, disabled, skip=()):
     compiled = []
     for phrase, section, weight, repl in catalog:
-        if section in disabled:
+        if section in disabled or norm(phrase) in skip:
             continue
         rx = phrase_to_regex(phrase)
         if rx:
@@ -617,10 +661,11 @@ def find_structural(text, paras, disabled):
             opener.append(nonempty[i - 1].strip())
     if opener:
         out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: вступление ассистента перед текстом", [o[:60] for o in opener], len(opener)))
-    offers = [m.group(0) for m in WRAPPER_OFFER_RE.finditer(text)]
+    tail = WRAPPER_TAIL * len(text)
+    offers = [m.group(0) for m in WRAPPER_OFFER_RE.finditer(text) if m.start() >= tail]
     if offers:
         out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: предложение доработать текст", [o[:60] for o in offers[:3]], len(offers)))
-    disclosed = [m.group(0) for m in WRAPPER_DISCLOSURE_RE.finditer(text)]
+    disclosed = [m.group(0).strip() for m in WRAPPER_DISCLOSURE_RE.finditer(text) if m.start() >= tail]
     if disclosed:
         out.append(("Высокий", "Артефакты диалога", "Обёртка ответа: признание в домысле или замечания к тексту", disclosed[:3], len(disclosed)))
     holders = PLACEHOLDER_RE.findall(text)
@@ -708,7 +753,12 @@ def counter_signals(text):
     }
 
 
-def verdict(high, leaks, density, even, signals):
+def verdict(high, leaks, density, even, counter=None):
+    """Пороги те же, что в таблице references/report.md. counter: есть ли контрпризнаки.
+
+    Их видит только читающий, поэтому в предварительном вердикте counter=None. Частицы
+    скрипт печатает, но в вердикт не берёт: на корпусе 2026-12-17 они есть в 35 из 48
+    текстов моделей 2026 года и в 18 из 47 живых, то есть человека не отличают."""
     if leaks:
         return "сильные следы генерации", "в тексте служебная разметка чат-бота"
     if high >= 2:
@@ -718,21 +768,43 @@ def verdict(high, leaks, density, even, signals):
     if high == 1:
         return "слабые следы", "одна находка высокого веса при плотности до 3, проверь контекст"
     if density > 6:
-        if even and signals["particles"] == 0:
-            return "сильные следы генерации", "плотность выше 6, распределение ровное, частиц нет"
-        return "слабые следы", "плотность выше 6, но распределение неровное или есть контрпризнаки"
+        if not even:
+            return "слабые следы", "плотность выше 6, но распределение неровное"
+        if counter:
+            return "слабые следы", "плотность выше 6, распределение ровное, но есть контрпризнаки"
+        if counter is None:
+            return "сильные следы генерации", "плотность выше 6, распределение ровное; контрпризнаки скрипт не оценивает, проверь чтением"
+        return "сильные следы генерации", "плотность выше 6, распределение ровное, контрпризнаков нет"
     if density >= 3:
         return "слабые следы", "плотность от 3 до 6"
     return "следов не найдено", "плотность ниже 3, высокого веса нет"
+
+
+def guard_verdict(v, why, chars, hidden, high, leaks):
+    """Вердикт по плотности текста, которого скрипт почти не видел, вводит в заблуждение.
+
+    Находка высокого веса и утечка разметки значимы на любом объёме, вердикт по ним остаётся."""
+    if high or leaks:
+        return v, why
+    if chars < MIN_CHARS:
+        return NO_VERDICT, f"для подсчёта осталось {chars} знаков"
+    if hidden > chars:
+        return NO_VERDICT, "больше половины текста оформлено цитатой или блоком кода и в подсчёт не вошло"
+    return v, why
 
 
 def analyze(raw, catalog, domain):
     disabled = DOMAIN_DISABLE.get(domain, set())
     leaks = find_leaks(raw)
     text = strip_non_prose(raw)
+    # Цитата и блок кода вне документации могут оказаться самим проверяемым текстом:
+    # его вставили с «>» или в ограждении ```. В профиле tech блоки кода это норма.
+    quoted = sum(len(m.group(0)) for m in BLOCKQUOTE_RE.finditer(strip_code(raw)))
+    fenced = sum(len(m.group(0)) for m in FENCED_RE.finditer(raw))
+    hidden = quoted + (0 if domain == "tech" else fenced)
     # В документации заголовок «Получение токена» это норма жанра, лексику в нём не проверяем.
     lex_text = re.sub(r"^[ \t]*#{1,6}[ \t]+.*$", "", text, flags=re.M) if "Лексика в заголовках" in disabled else text
-    hits, paras = find_lexical(lex_text, catalog, disabled)
+    hits, paras = find_lexical(lex_text, catalog, disabled, DOMAIN_SKIP_PHRASES.get(domain, ()))
     structural = find_structural(text, paras, disabled)
     if leaks:
         structural.insert(0, ("Высокий", "Утечка служебной разметки", "Служебная разметка чат-бота", leaks[:3], len(leaks)))
@@ -755,7 +827,7 @@ def analyze(raw, catalog, domain):
     empty = [i + 1 for i in long_paras if per_para[i] == 0]
     even = bool(long_paras) and not empty
     signals = counter_signals(text)
-    v, why = verdict(by_weight["Высокий"], leaks, density, even, signals)
+    v, why = guard_verdict(*verdict(by_weight["Высокий"], leaks, density, even), chars, hidden, by_weight["Высокий"], leaks)
     by_type = {}
     for h in hits:
         by_type[h["type"]] = by_type.get(h["type"], 0) + 1
@@ -764,6 +836,8 @@ def analyze(raw, catalog, domain):
     return {
         "chars": chars,
         "excluded_chars": len(raw) - chars,
+        "hidden_chars": hidden,
+        "leaks": len(leaks),
         "paragraphs": len(paras),
         "domain": domain,
         "by_weight": by_weight,
@@ -804,7 +878,11 @@ def render(r):
         norm_line = RHYTHM_NORMS.get(r["domain"], RHYTHM_NORMS["post"])
         lines.append(f"Фразы: средняя {ss['mean_words']} слова, связок {ss['connectives_per_sentence']} на фразу, абзацев из одной фразы {round(ss['one_sentence_paragraphs'] * 100)}% ({norm_line})")
     lines.append(f"Предварительный вердикт скрипта: {r['verdict']} ({r['verdict_reason']})")
-    if r["chars"] < 1000:
+    if r["hidden_chars"] > r["chars"]:
+        lines.append("Больше половины текста оформлено цитатой Markdown (строки с «>») или блоком кода и в подсчёт не вошло. Если это и есть проверяемый текст, убери «>» и ограждение ``` и запусти снова.")
+    elif r["chars"] < MIN_CHARS:
+        lines.append(f"Для подсчёта осталось {r['chars']} знаков: проверь, что в файл попал сам текст.")
+    elif r["chars"] < 1000:
         lines.append("Текст короче 1000 знаков: плотность неустойчива, одна находка сдвигает её на единицу и больше. Вердикт по плотности считай ориентиром, решают находки высокого веса.")
     if r["by_type"]:
         lines.append("По типам: " + ", ".join(f"{t} {n}" for t, n in r["by_type"].items()))
@@ -826,6 +904,64 @@ def render(r):
     lines.append("")
     lines.append("Скрипт не видит: нанизывание падежей, спрятанного деятеля, ложную субъектность вне списка, воду, повтор сказанного, выдуманные факты. Это досчитывает модель.")
     return "\n".join(lines)
+
+
+def finalize(r, drop_high=0, drop_mid=0, add_high=0, add_mid=0, even=None, counter=None, no_leak=False):
+    """Итоговая плотность и вердикт после чтения.
+
+    Модель передаёт, сколько находок скрипта она вычеркнула как ложные и сколько
+    добавила сама, а считает скрипт: в уме модель ошибается на единицу, и на границе
+    порога это меняет вердикт. even и counter: None значит «как у скрипта» и «не указано».
+    no_leak: утечка разметки оказалась цитатой; её находка вычёркивается сама, в drop_high
+    её не включают."""
+    bw = r["by_weight"]
+    leaks = bool(r["leaks"]) and not no_leak
+    if no_leak and r["leaks"]:
+        drop_high += 1
+    if drop_high > bw["Высокий"] or drop_mid > bw["Средний"]:
+        raise ValueError(
+            f"вычеркнуто больше, чем нашёл скрипт: высокий {drop_high} из {bw['Высокий']}, средний {drop_mid} из {bw['Средний']}"
+        )
+    chars = r["chars"]
+
+    def per(n):
+        return round(n / chars * 1000, 1) if chars else 0
+
+    script_n = bw["Высокий"] + bw["Средний"] - drop_high - drop_mid
+    high = bw["Высокий"] - drop_high + add_high
+    density = per(script_n + add_high + add_mid)
+    by_script = per(script_n)
+    ev = r["even"] if even is None else even
+    v, why = guard_verdict(*verdict(high, leaks, density, ev, counter), chars, r["hidden_chars"], high, leaks)
+    return {
+        "dropped": {"Высокий": drop_high, "Средний": drop_mid},
+        "added": {"Высокий": add_high, "Средний": add_mid},
+        "counted": script_n + add_high + add_mid,
+        "high": high,
+        "density": density,
+        "density_script": by_script,
+        # Разностью, чтобы две части в отчёте сходились с итогом после округления.
+        "density_reading": round(density - by_script, 1),
+        "even": ev,
+        "even_source": "скрипт" if even is None else "чтение",
+        "counter": counter,
+        "verdict": v,
+        "verdict_reason": why,
+    }
+
+
+def render_final(f):
+    d, a = f["dropped"], f["added"]
+    counter = {None: "не указаны", True: "есть", False: "нет"}[f["counter"]]
+    kind = "ровное" if f["even"] else "неровное"
+    return "\n".join([
+        "Итоговый подсчёт после чтения:",
+        f"  Вычеркнуто находок скрипта: высокий {d['Высокий']}, средний {d['Средний']}. Добавлено чтением: высокий {a['Высокий']}, средний {a['Средний']}.",
+        f"  Находок высокого и среднего веса: {f['counted']}, из них высокого {f['high']}.",
+        f"  Итоговая плотность: {f['density']} на 1000 знаков, из них {f['density_script']} по скрипту, {f['density_reading']} добавлено чтением.",
+        f"  Распределение: {kind} ({f['even_source']}). Контрпризнаки: {counter}.",
+        f"  Итоговый вердикт: {f['verdict']} ({f['verdict_reason']})",
+    ])
 
 
 FACT_RES = (
@@ -902,7 +1038,18 @@ def main():
     ap.add_argument("--catalog", help="путь к каталогу маркеров (по умолчанию ищется рядом со скриптом)")
     ap.add_argument("--json", action="store_true", help="вывести JSON вместо отчёта")
     ap.add_argument("--diff", metavar="ИСХОДНИК", help="после правки: сверить числа, даты, ссылки и имена с исходным текстом")
+    fin = ap.add_argument_group("итоговый подсчёт после чтения", "любой из флагов добавляет в вывод итоговую плотность и вердикт")
+    fin.add_argument("--drop-high", type=int, metavar="N", help="сколько находок скрипта высокого веса вычеркнуто как ложные")
+    fin.add_argument("--drop-mid", type=int, metavar="N", help="то же для среднего веса")
+    fin.add_argument("--add-high", type=int, metavar="N", help="сколько находок высокого веса добавлено чтением")
+    fin.add_argument("--add-mid", type=int, metavar="N", help="то же для среднего веса")
+    fin.add_argument("--even", choices=("yes", "no"), help="ровное ли распределение с учётом находок чтения (по умолчанию как у скрипта)")
+    fin.add_argument("--counter", choices=("yes", "no"), help="есть ли контрпризнаки: идиомы, конкретика, обращение по имени, брошенная мысль")
+    fin.add_argument("--no-leak", action="store_true", help="служебная разметка в тексте цитируется, а не утекла: её находка вычёркивается, в --drop-high её не включать")
     args = ap.parse_args()
+    final_args = (args.drop_high, args.drop_mid, args.add_high, args.add_mid, args.even, args.counter, args.no_leak or None)
+    if any(n is not None and n < 0 for n in final_args[:4]):
+        ap.error("счётчики находок не бывают отрицательными")
 
     if args.catalog:
         catalog_path = Path(args.catalog)
@@ -922,6 +1069,17 @@ def main():
     result = analyze(text, catalog, args.domain)
     result["catalog"] = str(catalog_path)
     result["catalog_phrases"] = len(catalog)
+    final = None
+    if any(a is not None for a in final_args):
+        yes_no = {"yes": True, "no": False, None: None}
+        try:
+            final = finalize(
+                result, args.drop_high or 0, args.drop_mid or 0, args.add_high or 0, args.add_mid or 0,
+                yes_no[args.even], yes_no[args.counter], args.no_leak,
+            )
+        except ValueError as e:
+            sys.exit(f"Итоговый подсчёт: {e}")
+        result["final"] = final
     if args.diff:
         diff = fact_diff(read_text(args.diff), text)
         result["fact_diff"] = [{"type": t, "lost": l, "added": a} for t, l, a in diff]
@@ -929,6 +1087,9 @@ def main():
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(render(result))
+        if final:
+            print("")
+            print(render_final(final))
         if args.diff:
             print("")
             print(render_diff(diff))

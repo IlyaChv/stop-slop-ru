@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TEXTS = ROOT / "corpus" / "texts"
 SHORT = {
     "сильные следы генерации": "сильные", "слабые следы": "слабые", "следов не найдено": "нет",
+    "вердикт не ставится": "без вердикта",
     # Формулировки до 2026-09-30, чтобы работал --old.
     "похоже на машину": "сильные", "спорно": "слабые", "похоже на человека": "нет",
 }
@@ -94,6 +95,8 @@ def main():
         for label in ("human", "machine"):
             vs = [res[k][0] for _, lab, _, res in rows if lab == label]
             counts = ", ".join(f"{v} {vs.count(v)}" for v in ("нет", "слабые", "сильные"))
+            if "без вердикта" in vs:
+                counts += f", без вердикта {vs.count('без вердикта')}"
             print(f"{k}, {label} ({len(vs)}): {counts}")
 
 
